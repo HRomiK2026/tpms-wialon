@@ -1,0 +1,10 @@
+pages:
+  stage: deploy
+  script:
+    - mkdir -p public
+    - cp -r *.html *.js config diag unit_settings firmwares public/ 2>/dev/null || true
+  artifacts:
+    paths:
+      - public
+  only:
+    - master
