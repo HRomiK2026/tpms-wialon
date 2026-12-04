@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Мониторинг СКДШ Pulse Mining</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; font-family: Arial, Helvetica, sans-serif; background: #f4f6f9; color: #333; }
+        .top-bar { background: #fff; border-bottom: 1px solid #d0d7de; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 13px; }
+        .top-info { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+        button { background: #0066cc; color: #fff; border: none; padding: 6px 12px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+        button:hover { opacity: 0.9; }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        #tabs-nav { background: #fff; padding: 0 20px; border-bottom: 1px solid #d0d7de; display: flex; gap: 4px; overflow-x: auto; }
+        .tab-btn { background: transparent; color: #555; border: none; border-bottom: 3px solid transparent; border-radius: 0; padding: 10px 16px; font-size: 14px; font-weight: bold; white-space: nowrap; }
+        .tab-btn.active { color: #0066cc; border-bottom-color: #0066cc; }
+        main { padding: 16px 20px; }
+        #status-banner { display: none; padding: 10px 14px; border-radius: 4px; margin-bottom: 12px; font-size: 13px; }
+        #status-banner.error { background: #fbeaea; color: #a94442; border: 1px solid #f5c6cb; }
+        #status-banner.info { background: #e6f0ff; color: #004085; border: 1px solid #b8daff; }
+        #loading-overlay { display: none; position: fixed; inset: 0; background: rgba(255,255,255,0.75); z-index: 900; justify-content: center; align-items: center; }
+        .loading-box { background: #fff; border: 1px solid #ccc; padding: 18px 26px; border-radius: 6px; font-size: 14px; font-weight: bold; box-shadow: 0 2px 12px rgba(0,0,0,0.12); }
+        #auth-modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.45); z-index: 1000; justify-content: center; align-items: center; padding: 16px; }
+        .modal-card { background: #fff; width: 100%; max-width: 490px; padding: 20px; border-radius: 6px; box-shadow: 0 4px 20px rgba(0,0,0,0.2); max-height: 92vh; overflow-y: auto; }
+        .form-grp { display: flex; flex-direction: column; gap: 4px; margin-bottom: 11px; }
+        .form-grp label { font-size: 12px; font-weight: bold; color: #555; }
+        .form-grp input, .form-grp select { padding: 7px 10px; border: 1px solid #ccc; border-radius: 4px; font-size: 13px; background: #fff; }
+        #auth-error { display: none; background: #fbeaea; color: #a94442; padding: 8px 10px; border-radius: 4px; font-size: 13px; margin-bottom: 10px; }
+    </style>
+</head>
+<body>
+    <div class="top-bar">
+        <div class="top-info">
+            <span><b>Сервер:</b> <span id="active-host-label" style="color:#0066cc; font-family:monospace;">—</span></span>
+            <span><b>Пользователь:</b></span>
+            <select id="account-select" style="padding:4px 8px; border:1px solid #ccc; border-radius:4px; font-weight:bold;"></select>
+            <span id="header-user-info" style="color:#666;"></span>
+            <span id="data-meta-info" style="font-weight:bold;"></span>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" id="btn-refresh-data" style="background:#28a745;">Обновить данные</button>
+            <button type="button" id="btn-switch-account" style="background:#fff; color:#0066cc; border:1px solid #0066cc;">+ Добавить пользователя / Сменить сервер</button>
+        </div>
+    </div>
+    <nav id="tabs-nav"></nav>
+
+    <main>
+        <div id="status-banner"></div>
+        <div id="tab-content"></div>
+    </main>
+
+    <div id="loading-overlay"><div class="loading-box" id="loading-text">Загрузка данных из Wialon...</div></div>
+
+    <div id="auth-modal">
+        <div class="modal-card">
+            <h3 style="margin:0 0 12px 0; font-size:16px;">Подключение к Wialon</h3>
+            <div id="saved-accounts-list"></div>
+            <div id="auth-error"></div>
+
+            <div class="form-grp">
+                <label>Быстрый выбор сервера (из config/servers.js):</label>
+                <select id="sel-preset-server"></select>
+            </div>
+
+            <div class="form-grp">
+                <label>1. Протокол, адрес сервера Wialon и срок жизни токена:</label>
+                <div style="display:flex; gap:6px;">
+                    <select id="sel-wialon-proto" style="width:92px; font-weight:bold;">
+                        <option value="http">http://</option>
+                        <option value="https" selected>https://</option>
+                    </select>
+                    <input type="text" id="inp-wialon-host" value="wialon.int.corp.phosagro.ru" style="flex:1;">
+                    <select id="sel-token-duration" style="width:128px;" title="Если сервер запрещает бессрочные токены — выберите 30 дней">
+                        <option value="0" selected>Бессрочно</option>
+                        <option value="2592000">30 дней</option>
+                    </select>
+                </div>
+            </div>
+
+            <div style="margin-bottom:12px;">
+                <button type="button" id="btn-oauth-popup" style="width:100%; background:#28a745; padding:8px; font-weight:bold;">2. Открыть окно входа Wialon (логин / пароль)</button>
+                <div style="font-size:11px; color:#555; margin-top:5px; line-height:1.35;">
+                    После входа в открывшемся окне кликните в адресную строку, нажмите <b>Ctrl+A</b> затем <b>Ctrl+C</b> (копируйте весь URL целиком) и вставьте в поле 3 ниже:
+                </div>
+            </div>
+
+            <div class="form-grp">
+                <label>3. Вставьте скопированный URL целиком или 72-значный токен (Ctrl+V):</label>
+                <input type="text" id="inp-wialon-token" placeholder="Вставьте сюда весь URL из адресной строки...">
+            </div>
+
+            <div class="form-grp">
+                <label>Название профиля (необязательно — подтянется логин):</label>
+                <input type="text" id="inp-acc-name" placeholder="Оставьте пустым для автоподстановки">
+            </div>
+
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-top:14px; padding-top:10px; border-top:1px solid #eee;">
+                <div style="display:flex; gap:6px;">
+                    <button type="button" id="btn-export-accs" style="background:#fff; color:#0052a3; border:1px solid #0066cc; padding:5px 9px; font-size:12px;">Экспорт (.json)</button>
+                    <button type="button" id="btn-import-accs" style="background:#fff; color:#334155; border:1px solid #cbd5e1; padding:5px 9px; font-size:12px;">Импорт</button>
+                    <input type="file" id="inp-import-accs-file" accept=".json" style="display:none;">
+                </div>
+                <div style="display:flex; gap:8px;">
+                    <button type="button" id="btn-cancel-auth" style="background:#fff; color:#666; border:1px solid #ccc;">Закрыть</button>
+                    <button type="button" id="btn-save-auth">Подключиться и сохранить</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <script src="config/servers.js"></script>
+    <script src="auth.js"></script>
+    <script src="wialon_transport.js"></script>
+	<script src="wialon_logger.js"></script>
+    <script src="app.js"></script>
+    <script src="config/dictionaries.js"></script>
+    <script src="config/protocols.js"></script>
+    <script src="firmware/manifest.js"></script>
+    <script src="firmware_store.js"></script>
+    <script src="firmware_modal.js"></script>
+    <script src="diag/fw_guard.js"></script>
+    <script src="diag/audit_engine.js"></script>
+    <script src="diag/fw_panel.js"></script>
+    <script src="diag/freeze_detector.js"></script>
+    <script src="tpms_adapter.js"></script>
+    <script src="wialon_loader.js"></script>
+    <script src="xlsx_exporter.js"></script>
+    <script src="wheel_tooltip.js"></script>
+    <script src="wheel_chart_modal.js"></script>
+	<script src="tab_state_store.js"></script>
+	<script src="unit_settings/reply_parser.js"></script>
+    <script src="unit_settings/hw_tab.js"></script>
+    <script src="unit_settings/wialon_tab.js"></script>
+    <script src="unit_settings/modal.js"></script>
+    <script src="tab_enhancer.js"></script>
+    <script src="tab_raw.js"></script>
+    <script src="tab_live.js"></script>
+    <script src="tab_diag.js"></script>
+    <script src="tab_history.js"></script>
+    <script src="tab_charts.js"></script>
+    <script src="tab_reports.js"></script>
+    <script src="tab_commands.js"></script>
+    <script src="tab_units_meta.js"></script>
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            var selSrv = document.getElementById('sel-preset-server');
+            var selProto = document.getElementById('sel-wialon-proto');
+            var inpHost = document.getElementById('inp-wialon-host');
+            var selDur = document.getElementById('sel-token-duration');
+            var inpTok = document.getElementById('inp-wialon-token');
+            var errEl = document.getElementById('auth-error');
+
+            if (selSrv && window.WialonAuth) {
+                var srvs = window.WialonAuth.getConfiguredServers();
+                srvs.forEach(function (s, idx) {
+                    var o = document.createElement('option');
+                    o.value = String(idx);
+                    o.textContent = s.label + ' (' + s.protocol + '://' + s.host + ')';
+                    selSrv.appendChild(o);
+                });
+                var oCustom = document.createElement('option');
+                oCustom.value = 'custom';
+                oCustom.textContent = '— Указать другой сервер вручную —';
+                selSrv.appendChild(oCustom);
+
+                var applySrv = function () {
+                    if (selSrv.value === 'custom') return;
+                    var item = srvs.at(Number(selSrv.value));
+                    if (item) {
+                        selProto.value = item.protocol || 'https';
+                        inpHost.value = item.host || '';
+                    }
+                };
+                selSrv.onchange = applySrv;
+                if (srvs.length > 0) applySrv();
+            }
+
+            if (inpHost && selProto) {
+                inpHost.oninput = function () {
+                    var v = inpHost.value.trim();
+                    if (/^http:\/\//i.test(v)) { selProto.value = 'http'; inpHost.value = v.replace(/^http:\/\//i, ''); }
+                    else if (/^https:\/\//i.test(v)) { selProto.value = 'https'; inpHost.value = v.replace(/^https:\/\//i, ''); }
+                };
+            }
+
+            var btnPop = document.getElementById('btn-oauth-popup');
+            if (btnPop) {
+                btnPop.onclick = async function () {
+                    errEl.style.display = 'none';
+                    try {
+                        var durVal = selDur ? Number(selDur.value) : 0;
+                        var token = await window.WialonAuth.loginViaPopup(inpHost.value, selProto.value, durVal);
+                        var acc = window.WialonAuth.addOrUpdateAccount('', inpHost.value, token, selProto.value);
+                        var info = await window.WialonAuth.login(acc);
+                        if (info && info.au) window.WialonAuth.addOrUpdateAccount(info.au, inpHost.value, token, selProto.value);
+                        location.reload();
+                    } catch (e) {
+                        errEl.textContent = e.message;
+                        errEl.style.display = 'block';
+                    }
+                };
+            }
+
+            var btnSave = document.getElementById('btn-save-auth');
+            if (btnSave) {
+                btnSave.onclick = async function () {
+                    errEl.style.display = 'none';
+                    try {
+                        var nameVal = document.getElementById('inp-acc-name').value;
+                        var acc = window.WialonAuth.addOrUpdateAccount(nameVal, inpHost.value, inpTok.value, selProto.value);
+                        var info = await window.WialonAuth.login(acc);
+                        if (!nameVal.trim() && info && info.au) {
+                            window.WialonAuth.addOrUpdateAccount(info.au, inpHost.value, acc.token, selProto.value);
+                        }
+                        location.reload();
+                    } catch (e) {
+                        errEl.textContent = e.message;
+                        errEl.style.display = 'block';
+                    }
+                };
+            }
+
+            var btnExp = document.getElementById('btn-export-accs');
+            if (btnExp) btnExp.onclick = function () { window.WialonAuth.exportAccountsJson(); };
+
+            var btnImp = document.getElementById('btn-import-accs');
+            var inpImpFile = document.getElementById('inp-import-accs-file');
+            if (btnImp && inpImpFile) {
+                btnImp.onclick = function () { inpImpFile.click(); };
+                inpImpFile.onchange = async function () {
+                    if (!inpImpFile.files || !inpImpFile.files.length) return;
+                    try {
+                        var cnt = await window.WialonAuth.importAccountsJson(inpImpFile.files.item(0));
+                        alert('Импортировано профилей: ' + cnt);
+                        location.reload();
+                    } catch (e) {
+                        alert('Ошибка импорта: ' + e.message);
+                    }
+                    inpImpFile.value = '';
+                };
+            }
+        });
+    </script>
+</body>
+</html>
