@@ -13,20 +13,31 @@ window.TPMSUnitSettings.hwTab = Object.freeze((function () {
         return msg;
     }
 
+    function getSavedReqTime(unitId) {
+        const v = Number(localStorage.getItem('tpms_hw_last_req_' + unitId) || 0);
+        return v > 0 ? v : (Math.floor(Date.now() / 1000) - 43200);
+    }
+
+    function setSavedReqTime(unitId, sec) {
+        try { localStorage.setItem('tpms_hw_last_req_' + unitId, String(sec)); } catch (e) {}
+    }
+
     async function getUnitCommands(ctx, unitId) {
         const res = await ctx.auth.callApi('core/search_item', { id: unitId, flags: 524289 });
-        const rawCmds = (res && res.item && res.item.cmds) ? res.item.cmds : new Array();
-        if (Array.isArray(rawCmds)) return rawCmds;
+        const item = (res && res.item) ? res.item : {};
+        const rawCmds = item.cml || item.cmds || {};
+        if (Array.isArray(rawCmds)) {
+            return rawCmds.map((c, idx) => (c && typeof c === 'object') ? Object.assign({}, c, { id: Number(c.id) || (idx + 1) }) : null).filter(Boolean);
+        }
         return Object.keys(rawCmds).map(k => {
             const c = Reflect.get(rawCmds, k);
-            if (c && typeof c === 'object' && !c.id) c.id = Number(k) || 0;
-            return c;
+            return (c && typeof c === 'object') ? Object.assign({}, c, { id: Number(c.id) || Number(k) || 0 }) : null;
         }).filter(Boolean);
     }
 
     async function removeNamedCommandDefs(ctx, unitId, targetName) {
         const cmds = await getUnitCommands(ctx, unitId);
-        for (let i = 0; i < cmds.length; i++) {
+        for (let i = cmds.length - 1; i >= 0; i--) {
             const c = cmds.at(i);
             if (c && c.n === targetName && Number(c.id) > 0) {
                 await ctx.auth.callApi('unit/update_command_definition', { itemId: unitId, id: Number(c.id), callMode: 'delete' }).catch(() => {});
@@ -35,50 +46,19 @@ window.TPMSUnitSettings.hwTab = Object.freeze((function () {
     }
 
     async function ensureSingleFwCommand(ctx, unitId) {
-        const cmds = await getUnitCommands(ctx, unitId);
-        const existingList = cmds.filter(c => c && (c.n === FW_CMD_NAME || c.c === 'snd_fw'));
-
-        for (let i = 1; i < existingList.length; i++) {
-            const dup = existingList.at(i);
-            if (dup && Number(dup.id) > 0) {
-                await ctx.auth.callApi('unit/update_command_definition', { itemId: unitId, id: Number(dup.id), callMode: 'delete' }).catch(() => {});
-            }
+        if (window.WialonTransport && typeof window.WialonTransport.ensureFwCommand === 'function') {
+            return window.WialonTransport.ensureFwCommand(ctx.auth, unitId, FW_CMD_NAME);
         }
-
-        const primary = existingList.length > 0 ? existingList.at(0) : null;
-        if (primary && Number(primary.id) > 0) {
-            await ctx.auth.callApi('unit/update_command_definition', {
-                itemId: unitId, id: Number(primary.id), callMode: 'update', n: primary.n || FW_CMD_NAME, c: 'snd_fw', l: 'tcp', p: '', a: 0
-            });
-            return { id: Number(primary.id), name: primary.n || FW_CMD_NAME };
-        }
-
-        await ctx.auth.callApi('unit/update_command_definition', {
-            itemId: unitId, id: 0, callMode: 'create', n: FW_CMD_NAME, c: 'snd_fw', l: 'tcp', p: '', a: 0
-        });
-        const cmdsAfter = await getUnitCommands(ctx, unitId);
-        const found = cmdsAfter.find(c => c && c.n === FW_CMD_NAME && Number(c.id) > 0);
-        if (!found) throw new Error('Не удалось получить ID команды прошивки в Wialon.');
-        return { id: Number(found.id), name: found.n };
+        return { id: 1, name: FW_CMD_NAME };
     }
 
     async function ensureSingleTcpCommandDef(ctx, unitId) {
-        const cmds = await getUnitCommands(ctx, unitId);
-        const ex = cmds.find(c => c && c.n === CMD_DEF_NAME && c.c === 'custom_msg') ||
-                   cmds.find(c => c && c.c === 'custom_msg' && Number(c.a) === 1);
-        if (ex && Number(ex.id) > 0) {
-            if (ex.l !== 'tcp' || Number(ex.a) !== 1) {
-                await ctx.auth.callApi('unit/update_command_definition', {
-                    itemId: unitId, id: Number(ex.id), callMode: 'update', n: ex.n, c: 'custom_msg', l: 'tcp', p: '', a: 1
-                });
-            }
-            return ex.n || CMD_DEF_NAME;
+        if (window.WialonTransport && typeof window.WialonTransport.ensureTcpCustomCommand === 'function') {
+            return window.WialonTransport.ensureTcpCustomCommand(ctx.auth, unitId, CMD_DEF_NAME);
         }
-        await ctx.auth.callApi('unit/update_command_definition', {
-            itemId: unitId, id: 0, callMode: 'create', n: CMD_DEF_NAME, c: 'custom_msg', l: 'tcp', p: '', a: 1
-        });
         return CMD_DEF_NAME;
     }
+
     function pushJournalEntry(unitId, unitName, cmdText) {
         try {
             const rawJ = localStorage.getItem('tpms_pm_cmd_journal_v1');
@@ -87,28 +67,48 @@ window.TPMSUnitSettings.hwTab = Object.freeze((function () {
             const nowSec = Math.floor(Date.now() / 1000);
             journal.unshift({
                 id: String(nowSec) + '_' + String(Math.random()).slice(2, 7),
-                unitId: unitId, unitName: unitName, sentSec: nowSec, timeoutSec: 43200,
+                unitId: unitId, unitName: unitName, sentSec: nowSec, timeoutSec: 3600,
                 cmdText: cmdText, status: 'queued', replyText: '', replySec: 0
             });
             localStorage.setItem('tpms_pm_cmd_journal_v1', JSON.stringify(journal.slice(0, 120)));
         } catch (e) {}
     }
 
-    async function sendTcpBatch(ctx, unit, cmdList, statusEl) {
+    async function sendTcpBatch(ctx, unit, cmdList, statusEl, onConnUpdate) {
         if (!ctx || !ctx.auth || !unit || !cmdList.length) return false;
         const uId = unit.id;
         const uName = unit.nm || ('ID ' + uId);
+        const tr = window.WialonTransport;
+
+        if (tr && typeof tr.checkUnitOnline === 'function') {
+            const conn = await tr.checkUnitOnline(ctx.auth, uId);
+            if (typeof onConnUpdate === 'function') onConnUpdate(conn);
+            if (!conn.online) {
+                if (statusEl) {
+                    statusEl.style.color = '#64748b';
+                    statusEl.textContent = '⚪ Объект не на связи — отправка TCP-команд недоступна, дождитесь выхода ТС на связь.';
+                }
+                return false;
+            }
+        }
+
+        setSavedReqTime(uId, Math.floor(Date.now() / 1000) - 15);
         if (statusEl) {
             statusEl.style.color = '#0052a3';
             statusEl.textContent = 'Отправка по TCP (' + cmdList.length + ' ком.): ' + cmdList.join(' ; ') + '...';
         }
         try {
             const cmdName = await ensureSingleTcpCommandDef(ctx, uId);
+            const tout = (tr && tr.CMD_TIMEOUT_SEC) ? tr.CMD_TIMEOUT_SEC : 3600;
             for (let i = 0; i < cmdList.length; i++) {
                 const txt = cmdList.at(i);
-                await ctx.auth.callApi('unit/exec_cmd', {
-                    itemId: uId, commandName: cmdName, linkType: 'tcp', param: txt, timeout: 43200
-                });
+                if (tr && typeof tr.execTcpCustomCommand === 'function') {
+                    await tr.execTcpCustomCommand(ctx.auth, uId, cmdName, txt, tout);
+                } else {
+                    await ctx.auth.callApi('unit/exec_cmd', {
+                        itemId: uId, commandName: cmdName, linkType: 'tcp', param: '', timeout: tout
+                    });
+                }
                 pushJournalEntry(uId, uName, txt);
             }
             if (statusEl) {
@@ -124,7 +124,6 @@ window.TPMSUnitSettings.hwTab = Object.freeze((function () {
             return false;
         }
     }
-
     async function fetchRecentReplies(ctx, unitId, sinceSec) {
         const nowSec = Math.floor(Date.now() / 1000) + 120;
         await ctx.auth.callApi('messages/unload', {}).catch(() => {});
@@ -147,6 +146,7 @@ window.TPMSUnitSettings.hwTab = Object.freeze((function () {
         });
         return replies;
     }
+
     function buildWheelModel(analyzed) {
         const p = (analyzed.state && analyzed.state.workParams) ? analyzed.state.workParams : {};
         const rows = new Array();
@@ -192,6 +192,7 @@ window.TPMSUnitSettings.hwTab = Object.freeze((function () {
         });
         return rows;
     }
+
     async function populateFwSelect(selDb, selMode, pcWrap) {
         if (!selDb) return;
         const prev = selDb.value;
@@ -267,12 +268,9 @@ window.TPMSUnitSettings.hwTab = Object.freeze((function () {
             statusEl.textContent = 'Загрузка прошивки "' + uploadFileName + '" на сервер Wialon...';
         }
         try {
-                        const cmdDef = (window.WialonTransport && window.WialonTransport.ensureFwCommand)
-                ? await window.WialonTransport.ensureFwCommand(ctx.auth, unit.id, FW_CMD_NAME)
-                : await ensureSingleFwCommand(ctx, unit.id);
-
+            const cmdDef = await ensureSingleFwCommand(ctx, unit.id);
             if (window.WialonTransport && typeof window.WialonTransport.uploadUnitCfgFile === 'function') {
-                await window.WialonTransport.uploadUnitCfgFile(ctx.auth, unit.id, cmdDef.id, uploadBlob, uploadFileName);
+                await window.WialonTransport.uploadUnitCfgFile(ctx.auth, unit.id, cmdDef, uploadBlob, uploadFileName);
             } else {
                 const sid = await ctx.auth.getSid();
                 const fd = new FormData();
@@ -286,7 +284,7 @@ window.TPMSUnitSettings.hwTab = Object.freeze((function () {
             }
 
             await ctx.auth.callApi('unit/exec_cmd', {
-                itemId: unit.id, commandName: cmdDef.name, linkType: 'tcp', param: '', timeout: 43200
+                itemId: unit.id, commandName: cmdDef.name, linkType: 'tcp', param: '', timeout: 3600
             });
             pushJournalEntry(unit.id, unit.nm || ('ID ' + unit.id), 'snd_fw (TCP): ' + uploadFileName);
             if (statusEl) {
@@ -304,6 +302,44 @@ window.TPMSUnitSettings.hwTab = Object.freeze((function () {
     function render(container, unit, ctx, analyzed, onRefreshUnit) {
         if (!container) return;
         container.innerHTML = '';
+
+        const connBar = document.createElement('div');
+        connBar.style.cssText = 'display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:7px 12px; margin-bottom:10px; font-size:12px;';
+        const connText = document.createElement('span');
+        connText.style.fontWeight = 'bold';
+        connText.style.color = '#475569';
+        connText.textContent = 'Проверка TCP-связи с объектом...';
+
+        const btnCheckConn = document.createElement('button');
+        btnCheckConn.type = 'button';
+        btnCheckConn.textContent = '↻ Обновить статус связи';
+        btnCheckConn.style.cssText = 'background:#fff; color:#334155; border:1px solid #cbd5e1; padding:3px 9px; font-size:11px; border-radius:4px; cursor:pointer;';
+
+        connBar.appendChild(connText);
+        connBar.appendChild(btnCheckConn);
+
+        const applyConnState = (conn) => {
+            if (conn && conn.online) {
+                connBar.style.background = '#f0fdf4';
+                connBar.style.borderColor = '#86efac';
+                connText.style.color = '#15803d';
+                connText.textContent = '🟢 Объект на связи (TCP активен) — отправка команд доступна';
+            } else {
+                connBar.style.background = '#f8fafc';
+                connBar.style.borderColor = '#cbd5e1';
+                connText.style.color = '#64748b';
+                connText.textContent = '⚪ Объект не на связи — отправка TCP-команд недоступна, дождитесь выхода ТС на связь';
+            }
+        };
+
+        const refreshConnNow = async () => {
+            if (!window.WialonTransport || typeof window.WialonTransport.checkUnitOnline !== 'function') return;
+            btnCheckConn.disabled = true;
+            const st = await window.WialonTransport.checkUnitOnline(ctx.auth, unit.id);
+            applyConnState(st);
+            btnCheckConn.disabled = false;
+        };
+        btnCheckConn.onclick = refreshConnNow;
 
         const statusEl = document.createElement('div');
         statusEl.style.cssText = 'font-size:12px; font-weight:bold; min-height:18px; margin-bottom:10px;';
@@ -343,7 +379,7 @@ window.TPMSUnitSettings.hwTab = Object.freeze((function () {
             b.style.cssText = 'background:' + bg + '; color:#fff; padding:5px 10px; font-size:11px; font-weight:bold;';
             b.onclick = () => {
                 if (confirmMsg && !confirm(confirmMsg)) return;
-                sendTcpBatch(ctx, unit, cmds, statusEl);
+                sendTcpBatch(ctx, unit, cmds, statusEl, applyConnState);
             };
             return b;
         };
@@ -354,12 +390,15 @@ window.TPMSUnitSettings.hwTab = Object.freeze((function () {
 
         topActionBar.appendChild(leftBtns);
         topActionBar.appendChild(diagBtns);
+        container.appendChild(connBar);
         container.appendChild(topActionBar);
         container.appendChild(statusEl);
+        refreshConnNow();
 
         const repliesBox = document.createElement('div');
         repliesBox.style.cssText = 'display:none; background:#fff; border:1px solid #86efac; border-radius:6px; padding:8px 12px; margin-bottom:12px; font-size:12px; font-family:monospace; color:#14532d; max-height:130px; overflow-y:auto;';
         container.appendChild(repliesBox);
+
         const fwCard = document.createElement('div');
         fwCard.style.cssText = 'background:#fff; border:1px solid #bbf7d0; border-radius:6px; padding:10px 12px; margin-bottom:12px; display:flex; flex-direction:column; gap:8px; font-size:12px;';
 
@@ -438,31 +477,28 @@ window.TPMSUnitSettings.hwTab = Object.freeze((function () {
         btnFlash.textContent = 'Загрузить и прошить (TCP)';
         btnFlash.style.cssText = 'background:#d97706; color:#fff; padding:6px 12px; font-size:12px; font-weight:bold;';
         btnFlash.onclick = async () => {
-            btnFlash.disabled = true;
-            const fObj = (inpFwFile.files && inpFwFile.files.length > 0) ? inpFwFile.files.item(0) : null;
-            await sendFirmwareFromCard(ctx, unit, selFwMode.value, selFwDb.value, fObj, chkSaveDb.checked, statusEl, () => {
-                populateFwSelect(selFwDb, selFwMode, pcWrap);
-            });
-            btnFlash.disabled = false;
-        };
-
-        btnLib.onclick = () => {
-            if (window.TPMSWidgets && window.TPMSWidgets.firmwareModal) {
-                window.TPMSWidgets.firmwareModal.open(() => populateFwSelect(selFwDb, selFwMode, pcWrap));
-            } else {
-                alert('Модуль firmware_modal.js не подключен в index.html.');
-            }
-        };
-
-        fwRow.appendChild(selFwMode);
-        fwRow.appendChild(selFwDb);
-        fwRow.appendChild(pcWrap);
-        fwRow.appendChild(btnFlash);
-        fwCard.appendChild(fwTop);
-        fwCard.appendChild(fwRow);
-        container.appendChild(fwCard);
-        populateFwSelect(selFwDb, selFwMode, pcWrap);
-        const sysCard = document.createElement('div');
+btnFlash.disabled = true;
+const fObj = (inpFwFile.files && inpFwFile.files.length > 0) ? inpFwFile.files.item(0) : null;
+await sendFirmwareFromCard(ctx, unit, selFwMode.value, selFwDb.value, fObj, chkSaveDb.checked, statusEl, () => {
+populateFwSelect(selFwDb, selFwMode, pcWrap);
+});
+btnFlash.disabled = false;
+};
+btnLib.onclick = () => {
+if (window.TPMSWidgets && window.TPMSWidgets.firmwareModal) {
+window.TPMSWidgets.firmwareModal.open(() => populateFwSelect(selFwDb, selFwMode, pcWrap));
+} else {
+alert('Модуль firmware_modal.js не подключен в index.html.');
+}
+};
+fwRow.appendChild(selFwMode);
+fwRow.appendChild(selFwDb);
+fwRow.appendChild(pcWrap);
+fwRow.appendChild(btnFlash);
+fwCard.appendChild(fwTop);
+fwCard.appendChild(fwRow);
+container.appendChild(fwCard);
+populateFwSelect(selFwDb, selFwMode, pcWrap);const sysCard = document.createElement('div');
         sysCard.style.cssText = 'background:#fff; border:1px solid #bbf7d0; border-radius:6px; padding:10px 12px; margin-bottom:12px; font-size:12px;';
         const sysTitle = document.createElement('div');
         sysTitle.style.cssText = 'font-weight:bold; color:#166534; margin-bottom:8px;';
@@ -523,6 +559,7 @@ window.TPMSUnitSettings.hwTab = Object.freeze((function () {
 
         sysCard.appendChild(sysGrid);
         container.appendChild(sysCard);
+
         const wheelRows = buildWheelModel(analyzed);
         const editors = new Array();
 
@@ -595,7 +632,8 @@ window.TPMSUnitSettings.hwTab = Object.freeze((function () {
         table.appendChild(tbody);
         tWrap.appendChild(table);
         container.appendChild(tWrap);
-        let lastPollSec = Math.floor(Date.now() / 1000) - 3600;
+
+        let lastPollSec = getSavedReqTime(unit.id);
 
         btnReqHw.onclick = async () => {
             const readCmds = new Array('tpms timeout', 'tpms 5/8 0', 'tpms leakage 0', 'sync', 'timezone', 'gps hdop', 'track period', 'track event', 'tkph speed', 'ui screen clock');
@@ -603,115 +641,110 @@ window.TPMSUnitSettings.hwTab = Object.freeze((function () {
                 readCmds.push('sensor ' + r.vehIdx + ' ' + r.wheelIdx);
                 if (!r.origRef) readCmds.push('tpms ref ' + r.vehIdx + ' ' + r.wheelIdx);
             });
-            lastPollSec = Math.floor(Date.now() / 1000) - 10;
-            await sendTcpBatch(ctx, unit, readCmds, statusEl);
-        };
-
-        btnChkReply.onclick = async () => {
-            btnChkReply.disabled = true;
-            statusEl.style.color = '#0052a3';
-            statusEl.textContent = 'Чтение ответов блока из param32703 в Wialon...';
-            try {
-                const replies = await fetchRecentReplies(ctx, unit.id, lastPollSec);
-                repliesBox.style.display = 'block';
-                if (!replies.length) {
-                    repliesBox.textContent = 'Новых ответов в param32703 пока нет. Дождитесь выхода блока на связь по TCP и нажмите ещё раз.';
-                } else {
-                    repliesBox.innerHTML = '';
-                    replies.slice(-15).reverse().forEach(rep => {
-                        const line = document.createElement('div');
-                        line.textContent = '[' + ctx.formatTime(rep.t) + '] ' + rep.text;
-                        repliesBox.appendChild(line);
-                    });
-                    if (window.TPMSUnitSettings && window.TPMSUnitSettings.replyParser) {
-                        const applied = window.TPMSUnitSettings.replyParser.applyRepliesToForm(replies, {
-                            inpTimeout: inpTimeout, selWarn58: selWarn58, selLeak: selLeak,
-                            selSync: selSync, inpSntp: inpSntp, inpTz: inpTz, inpHdop: inpHdop,
-                            inpTrkPer: inpTrkPer, selTrkEvt: selTrkEvt, selTkphSpd: selTkphSpd, selUiClock: selUiClock
-                        }, editors);
-                        if (applied > 0) {
-                            statusEl.style.color = '#15803d';
-                            statusEl.textContent = 'Распознано и подставлено в форму значений: ' + applied;
-                            btnChkReply.disabled = false;
-                            return;
-                        }
-                    }
-                }
-                statusEl.textContent = '';
-            } catch (e) {
-                statusEl.style.color = '#dc2626';
-                statusEl.textContent = 'Ошибка чтения ответов: ' + fmtErr(e);
-            } finally {
-                btnChkReply.disabled = false;
-            }
-        };
-
-        btnSendHw.onclick = async () => {
-            const cmds = new Array();
-            try {
-                if (inpTimeout.value.trim()) cmds.push('tpms timeout ' + Number(inpTimeout.value.trim()));
-                if (selWarn58.value !== '') cmds.push('tpms 5/8 0 ' + selWarn58.value);
-                if (selLeak.value !== '') cmds.push('tpms leakage 0 ' + selLeak.value);
-                if (inpLayoutHex.value.trim()) cmds.push('tpms layout custom 0 ' + inpLayoutHex.value.trim().toUpperCase());
-                if (selSync.value !== '') {
-                    if (selSync.value === 'SNTP') {
-                        if (!inpSntp.value.trim()) throw new Error('Укажите адрес SNTP сервера.');
-                        cmds.push('sync SNTP ' + inpSntp.value.trim());
-                    } else {
-                        cmds.push('sync ' + selSync.value);
-                    }
-                }
-                if (inpTz.value.trim()) cmds.push('timezone ' + Number(inpTz.value.trim()));
-                if (inpHdop.value.trim()) cmds.push('gps hdop ' + Number(inpHdop.value.trim()));
-                if (inpTrkPer.value.trim()) cmds.push('track period ' + Number(inpTrkPer.value.trim()));
-                if (selTrkEvt.value !== '') cmds.push('track event ' + selTrkEvt.value);
-                if (selTkphSpd.value !== '') cmds.push('tkph speed ' + selTkphSpd.value);
-                if (selUiClock.value !== '') cmds.push('ui screen clock ' + selUiClock.value);
-                if (inpCanCcvs.value.trim()) cmds.push('j1939 source CCVS ' + Number(inpCanCcvs.value.trim()));
-                if (inpCanVd.value.trim()) cmds.push('j1939 source VD ' + Number(inpCanVd.value.trim()));
-                if (inpCanHrs.value.trim()) cmds.push('j1939 source HOURS ' + Number(inpCanHrs.value.trim()));
-                if (selCanTire.value !== '') cmds.push('j1939 permit TIRE ' + selCanTire.value);
-                if (selCanVpvds.value !== '') cmds.push('j1939 permit VPVDS ' + selCanVpvds.value);
-
-                editors.forEach(ed => {
-                    const r = ed.row;
-                    const newHex = ed.inpHex.value.trim().toUpperCase();
-                    if (newHex !== r.origHex) {
-                        if (!/^[0-9A-F]{1,8}$/.test(newHex)) throw new Error('Некорректный HEX ID на ' + r.posLabel + ': ' + newHex);
-                        cmds.push('sensor ' + r.vehIdx + ' ' + r.wheelIdx + ' ' + newHex);
-                    }
-                    const newRef = ed.inpRef.value.trim();
-                    if (newRef !== r.origRef && newRef !== '') {
-                        const pa = Math.round(Number(newRef) * 100000);
-                        if (!Number.isFinite(pa) || pa <= 0) throw new Error('Некорректное давление на ' + r.posLabel);
-                        cmds.push('tpms ref ' + r.vehIdx + ' ' + r.wheelIdx + ' ' + pa);
-                    }
-                    const newMax = ed.inpMax.value.trim();
-                    if (newMax !== r.origMax && newMax !== '') cmds.push('tpms max ' + r.vehIdx + ' ' + r.wheelIdx + ' ' + Number(newMax));
-                    const newMin = ed.inpMin.value.trim();
-                    if (newMin !== r.origMin && newMin !== '') cmds.push('tpms min ' + r.vehIdx + ' ' + r.wheelIdx + ' ' + Number(newMin));
-                    const newTmp = ed.inpTmp.value.trim();
-                    if (newTmp !== r.origTempLim && newTmp !== '') {
-                        const tk = Math.round((Number(newTmp) + 273.15) * 100) / 100;
-                        if (!Number.isFinite(tk) || tk <= 0) throw new Error('Некорректная температура на ' + r.posLabel);
-                        cmds.push('tpms temperature ' + r.vehIdx + ' ' + r.wheelIdx + ' ' + tk);
-                    }
-                });
-            } catch (valErr) {
-                statusEl.style.color = '#dc2626';
-                statusEl.textContent = 'Ошибка проверки: ' + valErr.message;
-                return;
-            }
-
-            if (!cmds.length) {
-                statusEl.style.color = '#475569';
-                statusEl.textContent = 'Нет изменённых параметров для отправки на оборудование.';
-                return;
-            }
-            cmds.push('save');
-            await sendTcpBatch(ctx, unit, cmds, statusEl);
-        };
-    }
-
-    return { render: render };
+            lastPollSec = Math.floor(Date.now() / 1000) - 10;await sendTcpBatch(ctx, unit, readCmds, statusEl, applyConnState);
+};
+btnChkReply.onclick = async () => {
+btnChkReply.disabled = true;
+statusEl.style.color = '#0052a3';
+statusEl.textContent = 'Чтение ответов блока из param32703 в Wialon...';
+try {
+const since = Math.min(lastPollSec, getSavedReqTime(unit.id));
+const replies = await fetchRecentReplies(ctx, unit.id, since);
+repliesBox.style.display = 'block';
+if (!replies.length) {
+repliesBox.textContent = 'Новых ответов в param32703 пока нет. Дождитесь выхода блока на связь по TCP и нажмите ещё раз.';
+} else {
+repliesBox.innerHTML = '';
+replies.slice(-15).reverse().forEach(rep => {
+const line = document.createElement('div');
+line.textContent = '[' + ctx.formatTime(rep.t) + '] ' + rep.text;
+repliesBox.appendChild(line);
+});
+if (window.TPMSUnitSettings && window.TPMSUnitSettings.replyParser) {
+const applied = window.TPMSUnitSettings.replyParser.applyRepliesToForm(replies, {
+inpTimeout: inpTimeout, selWarn58: selWarn58, selLeak: selLeak,
+selSync: selSync, inpSntp: inpSntp, inpTz: inpTz, inpHdop: inpHdop,
+inpTrkPer: inpTrkPer, selTrkEvt: selTrkEvt, selTkphSpd: selTkphSpd, selUiClock: selUiClock
+}, editors);
+if (applied > 0) {
+statusEl.style.color = '#15803d';
+statusEl.textContent = 'Распознано и подставлено в форму значений: ' + applied;
+btnChkReply.disabled = false;
+return;
+}
+}
+}
+statusEl.textContent = '';
+} catch (e) {
+statusEl.style.color = '#dc2626';
+statusEl.textContent = 'Ошибка чтения ответов: ' + fmtErr(e);
+} finally {
+btnChkReply.disabled = false;
+}
+};
+btnSendHw.onclick = async () => {
+const cmds = new Array();
+try {
+if (inpTimeout.value.trim()) cmds.push('tpms timeout ' + Number(inpTimeout.value.trim()));
+if (selWarn58.value !== '') cmds.push('tpms 5/8 0 ' + selWarn58.value);
+if (selLeak.value !== '') cmds.push('tpms leakage 0 ' + selLeak.value);
+if (inpLayoutHex.value.trim()) cmds.push('tpms layout custom 0 ' + inpLayoutHex.value.trim().toUpperCase());
+if (selSync.value !== '') {
+if (selSync.value === 'SNTP') {
+if (!inpSntp.value.trim()) throw new Error('Укажите адрес SNTP сервера.');
+cmds.push('sync SNTP ' + inpSntp.value.trim());
+} else {
+cmds.push('sync ' + selSync.value);
+}
+}
+if (inpTz.value.trim()) cmds.push('timezone ' + Number(inpTz.value.trim()));
+if (inpHdop.value.trim()) cmds.push('gps hdop ' + Number(inpHdop.value.trim()));
+if (inpTrkPer.value.trim()) cmds.push('track period ' + Number(inpTrkPer.value.trim()));
+if (selTrkEvt.value !== '') cmds.push('track event ' + selTrkEvt.value);
+if (selTkphSpd.value !== '') cmds.push('tkph speed ' + selTkphSpd.value);
+if (selUiClock.value !== '') cmds.push('ui screen clock ' + selUiClock.value);
+if (inpCanCcvs.value.trim()) cmds.push('j1939 source CCVS ' + Number(inpCanCcvs.value.trim()));
+if (inpCanVd.value.trim()) cmds.push('j1939 source VD ' + Number(inpCanVd.value.trim()));
+if (inpCanHrs.value.trim()) cmds.push('j1939 source HOURS ' + Number(inpCanHrs.value.trim()));
+if (selCanTire.value !== '') cmds.push('j1939 permit TIRE ' + selCanTire.value);
+if (selCanVpvds.value !== '') cmds.push('j1939 permit VPVDS ' + selCanVpvds.value);
+editors.forEach(ed => {
+const r = ed.row;
+const newHex = ed.inpHex.value.trim().toUpperCase();
+if (newHex !== r.origHex) {
+if (!/^[0-9A-F]{1,8}$/.test(newHex)) throw new Error('Некорректный HEX ID на ' + r.posLabel + ': ' + newHex);
+cmds.push('sensor ' + r.vehIdx + ' ' + r.wheelIdx + ' ' + newHex);
+}
+const newRef = ed.inpRef.value.trim();
+if (newRef !== r.origRef && newRef !== '') {
+const pa = Math.round(Number(newRef) * 100000);
+if (!Number.isFinite(pa) || pa <= 0) throw new Error('Некорректное давление на ' + r.posLabel);
+cmds.push('tpms ref ' + r.vehIdx + ' ' + r.wheelIdx + ' ' + pa);
+}
+const newMax = ed.inpMax.value.trim();
+if (newMax !== r.origMax && newMax !== '') cmds.push('tpms max ' + r.vehIdx + ' ' + r.wheelIdx + ' ' + Number(newMax));
+const newMin = ed.inpMin.value.trim();
+if (newMin !== r.origMin && newMin !== '') cmds.push('tpms min ' + r.vehIdx + ' ' + r.wheelIdx + ' ' + Number(newMin));
+const newTmp = ed.inpTmp.value.trim();
+if (newTmp !== r.origTempLim && newTmp !== '') {
+const tk = Math.round((Number(newTmp) + 273.15) * 100) / 100;
+if (!Number.isFinite(tk) || tk <= 0) throw new Error('Некорректная температура на ' + r.posLabel);
+cmds.push('tpms temperature ' + r.vehIdx + ' ' + r.wheelIdx + ' ' + tk);
+}
+});
+} catch (valErr) {
+statusEl.style.color = '#dc2626';
+statusEl.textContent = 'Ошибка проверки: ' + valErr.message;
+return;
+}
+if (!cmds.length) {
+statusEl.style.color = '#475569';
+statusEl.textContent = 'Нет изменённых параметров для отправки на оборудование.';
+return;
+}
+cmds.push('save');
+await sendTcpBatch(ctx, unit, cmds, statusEl, applyConnState);
+};
+}
+return { render: render };
 })());
