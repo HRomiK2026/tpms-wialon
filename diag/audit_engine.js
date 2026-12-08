@@ -57,11 +57,9 @@ window.TPMSDiag.auditEngine = Object.freeze((function () {
             }
         } else if (proto === 'mielta_m3') {
             fwNote = 'Mielta M3';
-        }
-
-        const hwProblems = new Array();
+        } const hwProblems = new Array();
         let lostSensors = 0;
-        let lowBatSensors = 0;
+        let warnSensors = 0;
         let weakSignalSensors = 0;
         let emptySlots = 0;
         let totalSensors = 0;
@@ -75,20 +73,24 @@ window.TPMSDiag.auditEngine = Object.freeze((function () {
                         hwProblems.push(w.posLabel + ': не прописан датчик');
                         return;
                     }
-                    const hasLost = (w.alerts || new Array()).some(a => a.bit === 5);
-                    const hasBat = (w.alerts || new Array()).some(a => a.bit === 4);
-                    const hasErr = (w.alerts || new Array()).some(a => a.bit === 7);
+                    const alertsList = w.alerts || new Array();
+                    const hasLost = alertsList.some(a => a.bit === 3);
+                    const hasLeak = alertsList.some(a => a.bit === 4);
+                    const hasWarn = alertsList.some(a => a.bit === 5 || a.bit === 7);
 
                     if (hasLost || w.pressBar === null) {
                         lostSensors++;
-                        hwProblems.push(w.posLabel + ' (' + w.idHex + '): нет связи');
+                        hwProblems.push(w.posLabel + ' (' + w.idHex + '): таймаут связи с датчиком');
                     }
-                    if (hasBat) {
-                        lowBatSensors++;
-                        hwProblems.push(w.posLabel + ' (' + w.idHex + '): низкий заряд батареи');
+                    if (hasLeak) {
+                        lostSensors++;
+                        hwProblems.push(w.posLabel + ' (' + w.idHex + '): утечка воздуха');
                     }
-                    if (hasErr) {
-                        hwProblems.push(w.posLabel + ' (' + w.idHex + '): ошибка датчика');
+                    if (hasWarn) {
+                        warnSensors++;
+                        alertsList.filter(a => a.bit === 5 || a.bit === 7).forEach(a => {
+                            hwProblems.push(w.posLabel + ' (' + w.idHex + '): ' + a.text.toLowerCase());
+                        });
                     }
                     if (w.snrVal !== null) {
                         const minGood = (w.protocol === 'mielta_m3') ? 15 : 5;
@@ -104,7 +106,7 @@ window.TPMSDiag.auditEngine = Object.freeze((function () {
         let diagStatus = 'ok';
         if (isOffline) diagStatus = 'offline';
         else if (lostSensors > 0 || emptySlots > 0) diagStatus = 'hw_crit';
-        else if (lowBatSensors > 0 || weakSignalSensors > 0) diagStatus = 'hw_warn';
+        else if (warnSensors > 0 || weakSignalSensors > 0) diagStatus = 'hw_warn';
         else if (fwStatus === 'outdated') diagStatus = 'fw_outdated';
         else if (!vehicles.length) diagStatus = 'no_layout';
 
@@ -123,7 +125,7 @@ window.TPMSDiag.auditEngine = Object.freeze((function () {
             diagStatus: diagStatus,
             totalSensors: totalSensors,
             lostSensors: lostSensors,
-            lowBatSensors: lowBatSensors,
+            lowBatSensors: warnSensors,
             weakSignalSensors: weakSignalSensors,
             emptySlots: emptySlots,
             hwProblems: hwProblems
