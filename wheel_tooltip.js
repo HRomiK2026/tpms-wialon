@@ -27,7 +27,7 @@ window.TPMSWidgets.tooltip = Object.freeze((function () {
         if (tipEl && document.body.contains(tipEl)) return tipEl;
         tipEl = document.createElement('div');
         tipEl.id = 'tpms-wheel-hover-tooltip';
-        tipEl.style.cssText = [
+        tipEl.style.cssText = new Array(
             'display:none',
             'position:fixed',
             'z-index:2000',
@@ -42,7 +42,7 @@ window.TPMSWidgets.tooltip = Object.freeze((function () {
             'box-shadow:0 6px 20px rgba(0,0,0,0.3)',
             'min-width:240px',
             'max-width:340px'
-        ].join(';');
+        ).join(';');
         document.body.appendChild(tipEl);
         return tipEl;
     }
@@ -53,29 +53,23 @@ window.TPMSWidgets.tooltip = Object.freeze((function () {
         const rect = tipEl.getBoundingClientRect();
         let x = ev.clientX + pad;
         let y = ev.clientY + pad;
-        if (x + rect.width > window.innerWidth - 8) {
-            x = Math.max(8, ev.clientX - rect.width - pad);
-        }
-        if (y + rect.height > window.innerHeight - 8) {
-            y = Math.max(8, ev.clientY - rect.height - pad);
-        }
+        if (x + rect.width > window.innerWidth - 8) x = Math.max(8, ev.clientX - rect.width - pad);
+        if (y + rect.height > window.innerHeight - 8) y = Math.max(8, ev.clientY - rect.height - pad);
         tipEl.style.left = x + 'px';
         tipEl.style.top = y + 'px';
-    }
-
-    function getPressureStatusInfo(wheel) {
+    }  function getPressureStatusInfo(wheel) {
         if (wheel.pressBar === null && wheel.idHex === '-') {
             return { text: 'Датчик не прописан', color: '#94a3b8' };
         }
-        const codes = new Set((wheel.alerts || []).map(a => a.bit));
-        if (codes.has(5)) return { text: 'Нет связи с датчиком', color: '#f87171' };
-        if (codes.has(3)) return { text: 'Быстрая утечка!', color: '#f87171' };
-        if (codes.has(6)) return { text: 'Ниже 5/8 нормы!', color: '#f87171' };
-        if (codes.has(1)) return { text: 'Низкое давление', color: '#f87171' };
-        if (codes.has(0)) return { text: 'Высокое давление', color: '#f87171' };
+        const codes = new Set((wheel.alerts || new Array()).map(a => a.bit));
+        if (codes.has(3)) return { text: 'Таймаут связи с датчиком', color: '#f87171' };
+        if (codes.has(4)) return { text: 'Утечка воздуха!', color: '#f87171' };
+        if (codes.has(1)) return { text: 'Пониженное давление (критически)', color: '#f87171' };
+        if (codes.has(0)) return { text: 'Повышенное давление', color: '#f87171' };
+        if (codes.has(5)) return { text: 'Пониженное давление (предупреждение)', color: '#fbbf24' };
         if (codes.has(-1)) {
-            if (wheel.lowLim !== null && wheel.pressBar < wheel.lowLim) return { text: 'Низкое давление', color: '#f87171' };
-            if (wheel.highLim !== null && wheel.pressBar > wheel.highLim) return { text: 'Высокое давление', color: '#f87171' };
+            if (wheel.lowLim !== null && wheel.pressBar < wheel.lowLim) return { text: 'Пониженное давление', color: '#f87171' };
+            if (wheel.highLim !== null && wheel.pressBar > wheel.highLim) return { text: 'Повышенное давление', color: '#f87171' };
             return { text: 'Давление вне нормы', color: '#f87171' };
         }
         if (wheel.pressBar === null) return { text: 'Нет данных давления', color: '#94a3b8' };
@@ -83,8 +77,8 @@ window.TPMSWidgets.tooltip = Object.freeze((function () {
     }
 
     function getTempStatusInfo(wheel) {
-        const codes = new Set((wheel.alerts || []).map(a => a.bit));
-        if (codes.has(2)) return { text: 'Высокая температура!', color: '#f87171' };
+        const codes = new Set((wheel.alerts || new Array()).map(a => a.bit));
+        if (codes.has(2)) return { text: 'Повышенная температура!', color: '#f87171' };
         if (wheel.tempC === null) return { text: 'Нет данных', color: '#94a3b8' };
         return { text: 'Норма', color: '#4ade80' };
     }
@@ -99,8 +93,7 @@ window.TPMSWidgets.tooltip = Object.freeze((function () {
         const minStr = (w.lowLim !== null && w.lowLim !== undefined) ? (w.lowLim.toFixed(2) + ' bar') : 'не задан';
         const maxStr = (w.highLim !== null && w.highLim !== undefined) ? (w.highLim.toFixed(2) + ' bar') : 'не задан';
         const curTStr = w.tempC !== null ? (w.tempC.toFixed(1) + ' °C') : '—';
-
-        const extraFlags = (w.alerts || []).filter(a => a.bit === 4 || a.bit === 7).map(a => escapeHtml(a.text));
+        const extraFlags = (w.alerts || new Array()).filter(a => a.bit === 6 || a.bit === 7).map(a => escapeHtml(a.text));
 
         el.innerHTML =
             '<div style="border-bottom:1px solid #334155; padding-bottom:5px; margin-bottom:6px;">' +
@@ -116,19 +109,14 @@ window.TPMSWidgets.tooltip = Object.freeze((function () {
             '<div style="color:#cbd5e1; font-size:11px; margin-bottom:5px;">Макс. разрешённое: <b>' + maxStr + '</b></div>' +
             '<div style="border-top:1px solid #334155; padding-top:5px;">Температура: <b style="color:#fff;">' + curTStr + '</b> — <b style="color:' + tStat.color + ';">' + tStat.text + '</b></div>' +
             (w.snrVal !== null ? ('<div style="color:#94a3b8; font-size:11px; margin-top:3px;">Сигнал SNR: ' + escapeHtml(w.snrVal) + ' дБ</div>') : '') +
-            (extraFlags.length ? ('<div style="color:#fbbf24; font-size:11px; margin-top:4px; font-weight:bold;">⚠ ' + extraFlags.join('; ') + '</div>') : '');
+            (extraFlags.length ? ('<div style="color:#fbbf24; font-size:11px; margin-top:4px; font-weight:bold;">ℹ ' + extraFlags.join('; ') + '</div>') : '');
 
         el.style.display = 'block';
         positionAt(ev);
     }
 
-    function move(ev) {
-        positionAt(ev);
-    }
-
-    function hide() {
-        if (tipEl) tipEl.style.display = 'none';
-    }
+    function move(ev) { positionAt(ev); }
+    function hide() { if (tipEl) tipEl.style.display = 'none'; }
 
     return { show: show, move: move, hide: hide };
 })());

@@ -122,7 +122,7 @@ window.TPMSWidgets.xlsx = Object.freeze((function () {
         let pos = 0;
         chunks.forEach(c => { fullBuf.set(c, pos); pos += c.length; });
 
-        return new Blob([fullBuf], {
+        return new Blob(new Array(fullBuf), {
             type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         });
     }
@@ -149,6 +149,104 @@ window.TPMSWidgets.xlsx = Object.freeze((function () {
         );
     }
 
+    function buildChartXml(NS_C, NS_A, NS_DOC_REL, rows, specs, startRow, firstDataRow, lastRow, allowNegative, numFmtCode) {
+        let minVal = Infinity;
+        let maxVal = -Infinity;
+        for (let r = 0; r < rows.length; r++) {
+            const rowArr = rows.at(r);
+            specs.forEach(sp => {
+                const v = rowArr.at(sp.colIdx);
+                if (typeof v === 'number' && Number.isFinite(v)) {
+                    if (v < minVal) minVal = v;
+                    if (v > maxVal) maxVal = v;
+                }
+            });
+        }
+        if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) { minVal = 0; maxVal = 10; }
+        const span = (maxVal - minVal) || 1;
+        const rawMin = Math.round((minVal - span * 0.12) * 10) / 10;
+        const axisMin = allowNegative ? rawMin : Math.max(0, rawMin);
+        const axisMax = Math.round((maxVal + span * 0.12) * 10) / 10;
+
+        const showMarkers = rows.length <= 60;
+        const lblSkip = Math.max(1, Math.ceil(rows.length / 8));
+        let serIdx = 0;
+        let seriesAll = '';
+        specs.forEach(sp => {
+            seriesAll += buildSeriesXml(serIdx++, colName(sp.colIdx), startRow, firstDataRow, lastRow, sp.color || '0066CC', Boolean(sp.dashed), !sp.dashed && showMarkers);
+        });
+
+        const catAxXml = x('c:catAx', '',
+            x('c:axId', 'val="111111"') +
+            x('c:scaling', '', x('c:orientation', 'val="minMax"')) +
+            x('c:delete', 'val="0"') +
+            x('c:axPos', 'val="b"') +
+            x('c:majorTickMark', 'val="out"') +
+            x('c:minorTickMark', 'val="none"') +
+            x('c:tickLblPos', 'val="nextTo"') +
+            x('c:crossAx', 'val="222222"') +
+            x('c:crosses', 'val="autoZero"') +
+            x('c:auto', 'val="1"') +
+            x('c:lblAlgn', 'val="ctr"') +
+            x('c:lblOffset', 'val="100"') +
+            x('c:tickLblSkip', 'val="' + lblSkip + '"') +
+            x('c:tickMarkSkip', 'val="' + lblSkip + '"')
+        );
+        const valAxXml = x('c:valAx', '',
+            x('c:axId', 'val="222222"') +
+            x('c:scaling', '', x('c:orientation', 'val="minMax"') + x('c:max', 'val="' + axisMax + '"') + x('c:min', 'val="' + axisMin + '"')) +
+            x('c:delete', 'val="0"') +
+            x('c:axPos', 'val="l"') +
+            x('c:majorGridlines') +
+            x('c:numFmt', 'formatCode="' + (numFmtCode || '0.00') + '" sourceLinked="0"') +
+            x('c:majorTickMark', 'val="out"') +
+            x('c:minorTickMark', 'val="none"') +
+            x('c:tickLblPos', 'val="nextTo"') +
+            x('c:crossAx', 'val="111111"') +
+            x('c:crosses', 'val="autoZero"') +
+            x('c:crossBetween', 'val="between"')
+        );
+        return xmlDecl() + x('c:chartSpace',
+            'xmlns:c="' + NS_C + '" xmlns:a="' + NS_A + '" xmlns:r="' + NS_DOC_REL + '"',
+            x('c:date1904', 'val="0"') +
+            x('c:lang', 'val="ru-RU"') +
+            x('c:roundedCorners', 'val="0"') +
+            x('c:chart', '',
+                x('c:autoTitleDeleted', 'val="1"') +
+                x('c:plotArea', '',
+                    x('c:layout') +
+                    x('c:lineChart', '',
+                        x('c:grouping', 'val="standard"') +
+                        x('c:varyColors', 'val="0"') +
+                        seriesAll +
+                        x('c:marker', 'val="1"') +
+                        x('c:smooth', 'val="0"') +
+                        x('c:axId', 'val="111111"') +
+                        x('c:axId', 'val="222222"')
+                    ) +
+                    catAxXml +
+                    valAxXml
+                ) +
+                x('c:legend', '', x('c:legendPos', 'val="t"') + x('c:overlay', 'val="0"')) +
+                x('c:plotVisOnly', 'val="1"') +
+                x('c:dispBlanksAs', 'val="gap"')
+            )
+        );
+    }
+
+    function triggerBlobDownload(blob, filename) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename || 'report.xlsx';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => {
+            if (a.parentNode) a.parentNode.removeChild(a);
+            URL.revokeObjectURL(url);
+        }, 1500);
+    }
     function downloadSheetWithChart(opts) {
         const SCH = ['http:/', '/schemas.openxmlformats.org/'].join('');
         const NS_MAIN = SCH + 'spreadsheetml/2006/main';
@@ -163,9 +261,13 @@ window.TPMSWidgets.xlsx = Object.freeze((function () {
         const headers = opts.headers || new Array();
         const rows = opts.rows || new Array();
         const colWidths = opts.colWidths || headers.map(() => 18);
-        const hasChart = rows.length > 0;
+        const hasChart1 = rows.length > 0 && opts.disableChart !== true;
+        const secondSpecs = (hasChart1 && Array.isArray(opts.secondSeriesSpecs) && opts.secondSeriesSpecs.length > 0)
+            ? opts.secondSeriesSpecs
+            : null;
+        const hasChart2 = Boolean(secondSpecs);
 
-        const startRow = hasChart ? 22 : 3;
+        const startRow = hasChart2 ? 41 : (hasChart1 ? 22 : 3);
         const firstDataRow = startRow + 1;
         const lastRow = startRow + rows.length;
         const lastCol = colName(Math.max(0, headers.length - 1));
@@ -181,31 +283,17 @@ window.TPMSWidgets.xlsx = Object.freeze((function () {
 
         let hasMinCol = false;
         let hasMaxCol = false;
-        let minVal = Infinity;
-        let maxVal = -Infinity;
+        if (!Array.isArray(opts.seriesSpecs)) {
+            for (let r = 0; r < rows.length; r++) {
+                const rowArr = rows.at(r);
+                if (typeof rowArr.at(2) === 'number' && Number.isFinite(rowArr.at(2))) hasMinCol = true;
+                if (typeof rowArr.at(3) === 'number' && Number.isFinite(rowArr.at(3))) hasMaxCol = true;
+            }
+        }
 
         for (let r = 0; r < rows.length; r++) {
             const rNum = firstDataRow + r;
             const rowArr = rows.at(r);
-            const vPress = rowArr.at(1);
-            const vMin = rowArr.at(2);
-            const vMax = rowArr.at(3);
-
-            if (typeof vPress === 'number' && Number.isFinite(vPress)) {
-                if (vPress < minVal) minVal = vPress;
-                if (vPress > maxVal) maxVal = vPress;
-            }
-            if (typeof vMin === 'number' && Number.isFinite(vMin)) {
-                hasMinCol = true;
-                if (vMin < minVal) minVal = vMin;
-                if (vMin > maxVal) maxVal = vMin;
-            }
-            if (typeof vMax === 'number' && Number.isFinite(vMax)) {
-                hasMaxCol = true;
-                if (vMax < minVal) minVal = vMax;
-                if (vMax > maxVal) maxVal = vMax;
-            }
-
             const cells = rowArr.map((val, cIdx) => {
                 const ref = colName(cIdx) + String(rNum);
                 if (typeof val === 'number' && Number.isFinite(val)) {
@@ -216,18 +304,18 @@ window.TPMSWidgets.xlsx = Object.freeze((function () {
             sheetRows.push(x('row', 'r="' + rNum + '"', cells));
         }
 
-        if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) { minVal = 0; maxVal = 10; }
-        const span = (maxVal - minVal) || 1;
-        const axisMin = Math.max(0, Math.round((minVal - span * 0.12) * 10) / 10);
-        const axisMax = Math.round((maxVal + span * 0.12) * 10) / 10;
+        const primarySpecs = Array.isArray(opts.seriesSpecs) ? opts.seriesSpecs : new Array({ colIdx: 1, color: '0066CC', dashed: false });
+        if (!Array.isArray(opts.seriesSpecs)) {
+            if (hasMinCol) primarySpecs.push({ colIdx: 2, color: 'D97706', dashed: true });
+            if (hasMaxCol) primarySpecs.push({ colIdx: 3, color: 'DC2626', dashed: true });
+        }
 
         const colsXml = x('cols', '', colWidths.map((w, idx) =>
             x('col', 'min="' + (idx + 1) + '" max="' + (idx + 1) + '" width="' + w + '" customWidth="1"')
         ).join(''));
 
-        const sheetViewInner =
-            (hasChart ? x('pane', 'ySplit="22" topLeftCell="A23" activePane="bottomLeft" state="frozen"') : '') +
-            x('selection', hasChart ? 'pane="bottomLeft" activeCell="A23" sqref="A23"' : 'activeCell="A4" sqref="A4"');
+        const topCell = 'A' + String(firstDataRow);
+        const sheetViewInner = x('selection', hasChart1 ? ('activeCell="' + topCell + '" sqref="' + topCell + '"') : 'activeCell="A4" sqref="A4"');
 
         const sheetXml = xmlDecl() + x('worksheet',
             'xmlns="' + NS_MAIN + '" xmlns:r="' + NS_DOC_REL + '"',
@@ -235,7 +323,7 @@ window.TPMSWidgets.xlsx = Object.freeze((function () {
             x('sheetViews', '', x('sheetView', 'workbookViewId="0"', sheetViewInner)) +
             colsXml +
             x('sheetData', '', sheetRows.join('')) +
-            (hasChart ? x('drawing', 'r:id="rId1"') : '')
+            (hasChart1 ? x('drawing', 'r:id="rId1"') : '')
         );
 
         const stylesXml = xmlDecl() + x('styleSheet', 'xmlns="' + NS_MAIN + '"',
@@ -294,124 +382,55 @@ window.TPMSWidgets.xlsx = Object.freeze((function () {
             x('Override', 'PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"') +
             x('Override', 'PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"') +
             x('Override', 'PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"') +
-            (hasChart ? x('Override', 'PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"') : '') +
-            (hasChart ? x('Override', 'PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"') : '')
+            (hasChart1 ? x('Override', 'PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"') : '') +
+            (hasChart1 ? x('Override', 'PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"') : '') +
+            (hasChart2 ? x('Override', 'PartName="/xl/charts/chart2.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"') : '')
         );
 
-        const zipEntries = [
+        const zipEntries = new Array(
             { name: ctName, data: strToBytes(contentTypesXml) },
             { name: '_rels/.rels', data: strToBytes(rootRelsXml) },
             { name: 'xl/workbook.xml', data: strToBytes(workbookXml) },
             { name: 'xl/_rels/workbook.xml.rels', data: strToBytes(wbRelsXml) },
             { name: 'xl/styles.xml', data: strToBytes(stylesXml) },
             { name: 'xl/worksheets/sheet1.xml', data: strToBytes(sheetXml) }
-        ];
+        );
 
-if (hasChart) {
-const showMarkers = rows.length <= 60;
-const lblSkip = Math.max(1, Math.ceil(rows.length / 8));
-let serIdx = 0;
-let seriesAll = buildSeriesXml(serIdx++, 'B', startRow, firstDataRow, lastRow, '0066CC', false, showMarkers);
-if (hasMinCol) seriesAll += buildSeriesXml(serIdx++, 'C', startRow, firstDataRow, lastRow, 'D97706', true, false);
-if (hasMaxCol) seriesAll += buildSeriesXml(serIdx++, 'D', startRow, firstDataRow, lastRow, 'DC2626', true, false);
-const catAxXml = x('c:catAx', '',
-x('c:axId', 'val="111111"') +
-x('c:scaling', '', x('c:orientation', 'val="minMax"')) +
-x('c:delete', 'val="0"') +
-x('c:axPos', 'val="b"') +
-x('c:majorTickMark', 'val="out"') +
-x('c:minorTickMark', 'val="none"') +
-x('c:tickLblPos', 'val="nextTo"') +
-x('c:crossAx', 'val="222222"') +
-x('c:crosses', 'val="autoZero"') +
-x('c:auto', 'val="1"') +
-x('c:lblAlgn', 'val="ctr"') +
-x('c:lblOffset', 'val="100"') +
-x('c:tickLblSkip', 'val="' + lblSkip + '"') +
-x('c:tickMarkSkip', 'val="' + lblSkip + '"')
-);
-const valAxXml = x('c:valAx', '',
-x('c:axId', 'val="222222"') +
-x('c:scaling', '',
-x('c:orientation', 'val="minMax"') +
-x('c:max', 'val="' + axisMax + '"') +
-x('c:min', 'val="' + axisMin + '"')
-) +
-x('c:delete', 'val="0"') +
-x('c:axPos', 'val="l"') +
-x('c:majorGridlines') +
-x('c:numFmt', 'formatCode="0.00" sourceLinked="0"') +
-x('c:majorTickMark', 'val="out"') +
-x('c:minorTickMark', 'val="none"') +
-x('c:tickLblPos', 'val="nextTo"') +
-x('c:crossAx', 'val="111111"') +
-x('c:crosses', 'val="autoZero"') +
-x('c:crossBetween', 'val="between"')
-);
-const chartXml = xmlDecl() + x('c:chartSpace',
-'xmlns:c="' + NS_C + '" xmlns:a="' + NS_A + '" xmlns:r="' + NS_DOC_REL + '"',
-x('c:date1904', 'val="0"') +
-x('c:lang', 'val="ru-RU"') +
-x('c:roundedCorners', 'val="0"') +
-x('c:chart', '',
-x('c:autoTitleDeleted', 'val="1"') +
-x('c:plotArea', '',
-x('c:layout') +
-x('c:lineChart', '',
-x('c:grouping', 'val="standard"') +
-x('c:varyColors', 'val="0"') +
-seriesAll +
-x('c:marker', 'val="1"') +
-x('c:smooth', 'val="0"') +
-x('c:axId', 'val="111111"') +
-x('c:axId', 'val="222222"')
-) +
-catAxXml +
-valAxXml
-) +
-x('c:legend', '', x('c:legendPos', 'val="t"') + x('c:overlay', 'val="0"')) +
-x('c:plotVisOnly', 'val="1"') +
-x('c:dispBlanksAs', 'val="gap"')
-)
-);
-const sheetRelsXml = xmlDecl() + x('Relationships', 'xmlns="' + NS_PKG_REL + '"',
-x('Relationship', 'Id="rId1" Type="' + NS_DOC_REL + '/drawing" Target="../drawings/drawing1.xml"')
-);
-const drawingRelsXml = xmlDecl() + x('Relationships', 'xmlns="' + NS_PKG_REL + '"',
-x('Relationship', 'Id="rId1" Type="' + NS_DOC_REL + '/chart" Target="../charts/chart1.xml"')
-);
-const drawingXml = xmlDecl() + x('xdr:wsDr',
-'xmlns:xdr="' + NS_XDR + '" xmlns:a="' + NS_A + '" xmlns:r="' + NS_DOC_REL + '"',
-x('xdr:twoCellAnchor', '',
-x('xdr:from', '', x('xdr:col', '', '0') + x('xdr:colOff', '', '0') + x('xdr:row', '', '1') + x('xdr:rowOff', '', '0')) +
-x('xdr:to', '', x('xdr:col', '', '7') + x('xdr:colOff', '', '0') + x('xdr:row', '', '20') + x('xdr:rowOff', '', '0')) +
+        if (hasChart1) {
+            const chart1Xml = buildChartXml(NS_C, NS_A, NS_DOC_REL, rows, primarySpecs, startRow, firstDataRow, lastRow, false, '0.00');
+            const sheetRelsXml = xmlDecl() + x('Relationships', 'xmlns="' + NS_PKG_REL + '"',
+                x('Relationship', 'Id="rId1" Type="' + NS_DOC_REL + '/drawing" Target="../drawings/drawing1.xml"')
+            );
+            const drawingRelsBody =
+                x('Relationship', 'Id="rId1" Type="' + NS_DOC_REL + '/chart" Target="../charts/chart1.xml"') +
+                (hasChart2 ? x('Relationship', 'Id="rId2" Type="' + NS_DOC_REL + '/chart" Target="../charts/chart2.xml"') : '');
+            const drawingRelsXml = xmlDecl() + x('Relationships', 'xmlns="' + NS_PKG_REL + '"', drawingRelsBody);
+
+            const makeAnchor = (idNum, nameStr, rId, rFrom, rTo) => x('xdr:twoCellAnchor', '',
+x('xdr:from', '', x('xdr:col', '', '0') + x('xdr:colOff', '', '0') + x('xdr:row', '', String(rFrom)) + x('xdr:rowOff', '', '0')) +
+x('xdr:to', '', x('xdr:col', '', '9') + x('xdr:colOff', '', '0') + x('xdr:row', '', String(rTo)) + x('xdr:rowOff', '', '0')) +
 x('xdr:graphicFrame', 'macro=""',
-x('xdr:nvGraphicFramePr', '',
-x('xdr:cNvPr', 'id="2" name="Chart 1"') +
-x('xdr:cNvGraphicFramePr')
-) +
+x('xdr:nvGraphicFramePr', '', x('xdr:cNvPr', 'id="' + idNum + '" name="' + nameStr + '"') + x('xdr:cNvGraphicFramePr')) +
 x('xdr:xfrm', '', x('a:off', 'x="0" y="0"') + x('a:ext', 'cx="0" cy="0"')) +
-x('a:graphic', '',
-x('a:graphicData', 'uri="' + NS_C + '"',
-x('c:chart', 'xmlns:c="' + NS_C + '" xmlns:r="' + NS_DOC_REL + '" r:id="rId1"')
-)
-)
+x('a:graphic', '', x('a:graphicData', 'uri="' + NS_C + '"', x('c:chart', 'xmlns:c="' + NS_C + '" xmlns:r="' + NS_DOC_REL + '" r:id="' + rId + '"')))
 ) +
 x('xdr:clientData')
-)
 );
+const drawingBody = makeAnchor(2, 'Chart 1', 'rId1', 1, 20) + (hasChart2 ? makeAnchor(3, 'Chart 2', 'rId2', 21, 39) : '');
+const drawingXml = xmlDecl() + x('xdr:wsDr', 'xmlns:xdr="' + NS_XDR + '" xmlns:a="' + NS_A + '" xmlns:r="' + NS_DOC_REL + '"', drawingBody);
 zipEntries.push(
 { name: 'xl/worksheets/_rels/sheet1.xml.rels', data: strToBytes(sheetRelsXml) },
 { name: 'xl/drawings/drawing1.xml', data: strToBytes(drawingXml) },
 { name: 'xl/drawings/_rels/drawing1.xml.rels', data: strToBytes(drawingRelsXml) },
-{ name: 'xl/charts/chart1.xml', data: strToBytes(chartXml) }
+{ name: 'xl/charts/chart1.xml', data: strToBytes(chart1Xml) }
 );
+if (hasChart2) {
+const chart2Xml = buildChartXml(NS_C, NS_A, NS_DOC_REL, rows, secondSpecs, startRow, firstDataRow, lastRow, true, '0.0');
+zipEntries.push({ name: 'xl/charts/chart2.xml', data: strToBytes(chart2Xml) });
+}
 }
 const blob = buildZip(zipEntries);
-const a = document.createElement('a');
-a.href = URL.createObjectURL(blob);
-a.download = opts.filename || 'report.xlsx';
-a.click();
+triggerBlobDownload(blob, opts.filename || 'report.xlsx');
 }
 return { downloadSheetWithChart: downloadSheetWithChart };
 })());

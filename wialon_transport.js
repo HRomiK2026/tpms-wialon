@@ -1,10 +1,13 @@
 window.WialonTransport = Object.freeze((function () {
+    const CMD_TIMEOUT_SEC = 3600;
+    const customCmdIdCache = new Map();
+
     const ERROR_MAP = {
         1: 'Недействительная сессия (код 1). Попробуйте обновить страницу.',
         2: 'Неверное имя сервиса Wialon (код 2).',
         3: 'Неверный результат запроса (код 3).',
         4: 'Неверный ввод или параметры запроса (код 4). Проверьте параметры команды на объекте.',
-        5: 'Ошибка выполнения запроса на сервере Wialon (код 5).',
+        5: 'Объект не на связи (код 5) — нет активного TCP-соединения с сервером Wialon.',
         6: 'Неизвестная ошибка сервера Wialon (код 6).',
         7: 'Доступ запрещён (код 7) — у текущего пользователя нет прав на загрузку файлов или изменение команд на этом объекте.',
         8: 'Неверный токен или логин/пароль (код 8).',
@@ -33,6 +36,42 @@ window.WialonTransport = Object.freeze((function () {
         return new File(new Array(blobOrFile), safeName, {
             type: (blobOrFile && blobOrFile.type) ? blobOrFile.type : 'application/octet-stream'
         });
+    }
+
+    function evalItemOnline(item, nowSec) {
+        if (!item) return { online: false, lastMsgSec: 0, netconn: 0 };
+        const lastT = (item.lmsg && item.lmsg.t) ? Number(item.lmsg.t) : 0;
+        const netconn = Number(item.netconn || 0);
+        return { online: (netconn === 1), lastMsgSec: lastT, netconn: netconn };
+    }
+
+    async function checkUnitOnline(auth, unitId) {
+        try {
+            const res = await auth.callApi('core/search_item', { id: Number(unitId), flags: 2098177 });
+            const item = (res && res.item) ? res.item : null;
+            return evalItemOnline(item, Math.floor(Date.now() / 1000));
+        } catch (e) {
+            return { online: false, lastMsgSec: 0, netconn: 0 };
+        }
+    }
+
+    async function fetchAllUnitsConnStatus(auth) {
+        const map = new Map();
+        try {
+            const res = await auth.callApi('core/search_items', {
+                spec: { itemsType: 'avl_unit', propName: 'sys_name', propValueMask: '*', sortType: 'sys_name' },
+                force: 1,
+                flags: 2098177,
+                from: 0,
+                to: 1000
+            });
+            const items = (res && Array.isArray(res.items)) ? res.items : new Array();
+            const nowSec = Math.floor(Date.now() / 1000);
+            items.forEach(it => {
+                if (it && it.id) map.set(Number(it.id), evalItemOnline(it, nowSec));
+            });
+        } catch (e) {}
+        return map;
     }
 
     async function fetchCommandsList(auth, unitId) {
@@ -203,10 +242,74 @@ window.WialonTransport = Object.freeze((function () {
 
         return Object.assign({}, upRes, { attachedFile: curCmd.p, cmdState: curCmd });
     }
+    async function ensureTcpCustomCommand(auth, unitId, preferredName) {
+        const cmdName = String(preferredName || '_PM_AUTO').trim() || '_PM_AUTO';
+        const list = await fetchCommandsList(auth, unitId);
+        await cleanupDuplicateCommands(auth, unitId, list, cmdName);
+
+        const matching = list.filter(c => c && c.n === cmdName);
+        const primary = matching.length > 0 ? matching.at(0) : null;
+        if (primary && Number(primary.id) > 0) {
+            customCmdIdCache.set(Number(unitId) + '_' + cmdName, Number(primary.id));
+            return cmdName;
+        }
+
+        const cr = await auth.callApi('unit/update_command_definition', {
+            itemId: Number(unitId), id: 0, callMode: 'create', n: cmdName, c: 'custom_msg', l: 'tcp', p: ' ', a: 1
+        });
+        const newId = (Array.isArray(cr) && cr.length > 1 && cr.at(1) && Number(cr.at(1).id) > 0) ? Number(cr.at(1).id) : 0;
+        if (newId > 0) customCmdIdCache.set(Number(unitId) + '_' + cmdName, newId);
+        await sleepMs(200);
+        return cmdName;
+    }
+
+    async function execTcpCustomCommand(auth, unitId, commandName, paramText, timeoutSec) {
+        const uId = Number(unitId);
+        const cmdName = String(commandName || '_PM_AUTO');
+        const txt = String(paramText || '');
+        const cacheKey = uId + '_' + cmdName;
+        let cmdId = Number(customCmdIdCache.get(cacheKey) || 0);
+
+        if (!cmdId) {
+            const list = await fetchCommandsList(auth, uId);
+            const found = list.find(c => c && c.n === cmdName && Number(c.id) > 0);
+            if (found) {
+                cmdId = Number(found.id);
+                customCmdIdCache.set(cacheKey, cmdId);
+            }
+        }
+
+        if (cmdId > 0) {
+            await auth.callApi('unit/update_command_definition', {
+                itemId: uId, id: cmdId, callMode: 'update', n: cmdName, c: 'custom_msg', l: 'tcp', p: txt, a: 1
+            });
+        }
+
+        try {
+            return await auth.callApi('unit/exec_cmd', {
+                itemId: uId,
+                commandName: cmdName,
+                linkType: 'tcp',
+                param: '',
+                timeout: Number(timeoutSec) || CMD_TIMEOUT_SEC
+            });
+        } catch (err) {
+            const msg = String((err && err.message) || '');
+            if (msg.indexOf('код 5') !== -1 || msg.indexOf('error 5') !== -1) {
+                throw new Error('Объект не на связи — отправка TCP-команд недоступна, дождитесь выхода ТС на связь.');
+            }
+            throw err;
+        }
+    }
 
     return {
+        CMD_TIMEOUT_SEC: CMD_TIMEOUT_SEC,
         formatWialonError: formatWialonError,
+        checkUnitOnline: checkUnitOnline,
+        fetchAllUnitsConnStatus: fetchAllUnitsConnStatus,
         ensureFwCommand: ensureFwCommand,
+        ensureTcpCustomCommand: ensureTcpCustomCommand,
+        execTcpCustomCommand: execTcpCustomCommand,
         uploadUnitCfgFile: uploadUnitCfgFile
     };
 })());
