@@ -6,16 +6,16 @@ window.TPMSProtocols = Object.freeze({
         label: 'Pulse Mining (СКДШ)',
         pressDivisor: 100000,
         tempOffsetC: -273.15,
-        alertBits: [
-            { bit: 0, text: 'Высокое давление', sev: 'crit' },
-            { bit: 1, text: 'Низкое давление', sev: 'crit' },
-            { bit: 2, text: 'Высокая температура', sev: 'crit' },
-            { bit: 3, text: 'Быстрая утечка', sev: 'crit' },
-            { bit: 4, text: 'Низкий заряд батареи', sev: 'warn' },
-            { bit: 5, text: 'Нет связи с датчиком (таймаут)', sev: 'crit' },
-            { bit: 6, text: 'Давление ниже 5/8 нормы', sev: 'crit' },
-            { bit: 7, text: 'Ошибка датчика', sev: 'warn' }
-        ]
+        alertBits: new Array(
+            { bit: 0, text: 'Повышенное давление', sev: 'crit' },
+            { bit: 1, text: 'Пониженное давление (критически)', sev: 'crit' },
+            { bit: 2, text: 'Повышенная температура', sev: 'crit' },
+            { bit: 3, text: 'Таймаут связи с датчиком', sev: 'crit' },
+            { bit: 4, text: 'Утечка воздуха', sev: 'crit' },
+            { bit: 5, text: 'Пониженное давление (предупреждение)', sev: 'warn' },
+            { bit: 6, text: 'Вновь подключенный датчик', sev: 'info' },
+            { bit: 7, text: 'Межколесный перекос давления в оси', sev: 'warn' }
+        )
     },
 
     mielta_m3: {
@@ -23,7 +23,7 @@ window.TPMSProtocols = Object.freeze({
         label: 'Mielta M3 (TPMS)',
         invalidPressPsi: 255,
         invalidTempC: -128,
-        invalidRfq: 128,
+        invalidRfq: 127,
         invalidTout: 255,
         timeoutMinutes: 15,
         axisCodesByCount: {
@@ -41,9 +41,9 @@ window.TPMSProtocols = Object.freeze({
             )
         },
         alarmCodes: {
-            3:  { bit: 5, text: 'Нет связи с датчиком (Lost)', sev: 'crit' },
-            10: { bit: 1, text: 'Низкое давление (Low)', sev: 'crit' },
-            20: { bit: 6, text: 'Очень низкое давление (Very Low)', sev: 'crit' },
+            3:  { bit: 3, text: 'Нет связи с датчиком (Lost)', sev: 'crit' },
+            10: { bit: 5, text: 'Низкое давление (Low)', sev: 'warn' },
+            20: { bit: 1, text: 'Очень низкое давление (Very Low)', sev: 'crit' },
             40: { bit: 0, text: 'Высокое давление (High)', sev: 'crit' }
         }
     }
