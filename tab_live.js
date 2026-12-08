@@ -8,6 +8,7 @@ window.TPMSModules.live = Object.freeze((function () {
     let offlineHours = 2;
     let staleHours = Number(localStorage.getItem('tpms_live_stale_hours_v1')) || 48;
     let viewMode = localStorage.getItem('tpms_live_view_mode_v1') || 'table';
+    let showSnr = (localStorage.getItem('tpms_live_show_snr_v1') !== '0');
     let autoRefreshSec = Number(localStorage.getItem('tpms_live_autorefresh_v1')) || 0;
     let autoTimer = null;
     let excludedTypes = loadExcludedTypes();
@@ -169,8 +170,23 @@ window.TPMSModules.live = Object.freeze((function () {
         leftCtrl.appendChild(inpSearch);
         leftCtrl.appendChild(selOff);
         leftCtrl.appendChild(selStale);
+
         const rightCtrl = document.createElement('div');
         rightCtrl.style.cssText = 'display:flex; gap:10px; align-items:center; flex-wrap:wrap;';
+
+        const snrToggleLbl = document.createElement('label');
+        snrToggleLbl.style.cssText = 'display:inline-flex; align-items:center; gap:5px; cursor:pointer; user-select:none; font-size:12px; font-weight:bold; color:#334155; background:#f8fafc; border:1px solid #cbd5e1; border-radius:4px; padding:5px 9px;';
+        snrToggleLbl.title = 'Показывать или скрывать силу сигнала датчиков (db)';
+        const chkShowSnr = document.createElement('input');
+        chkShowSnr.type = 'checkbox';
+        chkShowSnr.checked = showSnr;
+        chkShowSnr.onchange = () => {
+            showSnr = chkShowSnr.checked;
+            localStorage.setItem('tpms_live_show_snr_v1', showSnr ? '1' : '0');
+            renderContent();
+        };
+        snrToggleLbl.appendChild(chkShowSnr);
+        snrToggleLbl.appendChild(document.createTextNode('Сила сигнала (db)'));
 
         const autoWrap = document.createElement('div');
         autoWrap.style.cssText = 'display:flex; align-items:center; gap:6px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:4px; padding:3px 8px;';
@@ -202,7 +218,6 @@ window.TPMSModules.live = Object.freeze((function () {
         };
         autoWrap.appendChild(autoLbl);
         autoWrap.appendChild(selAuto);
-
         const modeGroup = document.createElement('div');
         modeGroup.style.cssText = 'display:inline-flex; border:1px solid #0066cc; border-radius:4px; overflow:hidden;';
         const btnTable = document.createElement('button');
@@ -224,10 +239,18 @@ window.TPMSModules.live = Object.freeze((function () {
         btnCsv.textContent = 'Экспорт в CSV';
         btnCsv.style.cssText = 'background:#fff; color:#0052a3; border:1px solid #0066cc; padding:6px 12px; font-size:13px;';
         btnCsv.onclick = () => exportLiveCsv();
+		
+		const btnWord = document.createElement('button');
+        btnWord.type = 'button';
+        btnWord.textContent = 'Сводка проблем (Word)';
+        btnWord.style.cssText = 'background:#1d4ed8; color:#fff; border:none; padding:6px 12px; font-size:13px; font-weight:bold;';
+        btnWord.onclick = () => exportLiveWord();
 
+        rightCtrl.appendChild(snrToggleLbl);
         rightCtrl.appendChild(autoWrap);
         rightCtrl.appendChild(modeGroup);
         rightCtrl.appendChild(btnCsv);
+		rightCtrl.appendChild(btnWord);
 
         topCtrlRow.appendChild(leftCtrl);
         topCtrlRow.appendChild(rightCtrl);
@@ -247,6 +270,7 @@ window.TPMSModules.live = Object.freeze((function () {
         main.appendChild(viewContainer);
         rootContainer.appendChild(main);
     }
+
     function updateModeButtons() {
         const bT = document.getElementById('live-mode-table');
         const bG = document.getElementById('live-mode-grid');
@@ -256,8 +280,18 @@ window.TPMSModules.live = Object.freeze((function () {
         bT.style.cssText = (viewMode === 'table') ? activeCss : idleCss;
         bG.style.cssText = (viewMode === 'grid') ? activeCss : idleCss;
     }
+    function getSnrFontColor(snrVal) {
+        const v = Number(snrVal);
+        if (!Number.isFinite(v)) return '#64748b';
+        if (v <= 5) return '#dc2626';
+        if (v <= 14) return '#d97706';
+        if (v <= 25) return '#22c55e';
+        return '#15803d';
+    }
 
-    function makeWheelPill(item, veh, w) {
+    function makeWheelPill(item, veh, w, opts) {
+        const options = opts || {};
+        const mode = options.mode || 'press';
         const uName = item.unit.nm || ('ID ' + item.unit.id);
         const pill = document.createElement('div');
         let cCss = 'background:#e6f4ea; color:#1e4620; border:1px solid #b7dfbe;';
@@ -271,10 +305,24 @@ window.TPMSModules.live = Object.freeze((function () {
             cCss = 'background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1;';
         }
 
-        pill.style.cssText = 'cursor:pointer; border-radius:4px; padding:4px 6px; min-width:60px; text-align:center; font-size:11px; line-height:1.2; ' + cCss;
-        const pTxt = w.pressBar !== null ? (w.pressBar.toFixed(1) + 'b') : '-';
-        const tTxt = w.tempC !== null ? (Math.round(w.tempC) + '°') : '';
-        pill.innerHTML = '<div style="font-size:10px; opacity:0.85;">' + w.posLabel + '</div><div>' + pTxt + (tTxt ? (' ' + tTxt) : '') + '</div>';
+        pill.style.cssText = 'position:relative; cursor:pointer; border-radius:4px; padding:4px 6px; min-width:60px; text-align:center; font-size:11px; line-height:1.2; ' + cCss;
+
+        if (mode === 'snr') {
+            const hasSnr = (w.status !== 'empty' && w.snrVal !== null);
+            const sTxt = hasSnr ? (w.snrVal + ' db') : '-';
+            const sClr = hasSnr ? ('color:' + getSnrFontColor(w.snrVal) + '; font-weight:bold;') : '';
+            pill.innerHTML = '<div style="font-size:10px; opacity:0.85;">' + w.posLabel + '</div><div style="' + sClr + '">' + sTxt + '</div>';
+        } else {
+            const pTxt = w.pressBar !== null ? (w.pressBar.toFixed(1) + 'b') : '-';
+            const tTxt = w.tempC !== null ? (Math.round(w.tempC) + '°') : '';
+            let cornerHtml = '';
+            if (options.showSnrCorner && showSnr && w.status !== 'empty' && w.snrVal !== null) {
+                const sideCss = options.isLeftSide ? 'left:2px;' : 'right:2px;';
+                const cClr = getSnrFontColor(w.snrVal);
+                cornerHtml = '<span style="position:absolute; top:1px; ' + sideCss + ' font-size:8px; font-weight:bold; color:' + cClr + '; line-height:1; pointer-events:none;">' + w.snrVal + ' db</span>';
+            }
+            pill.innerHTML = cornerHtml + '<div style="font-size:10px; opacity:0.85;">' + w.posLabel + '</div><div>' + pTxt + (tTxt ? (' ' + tTxt) : '') + '</div>';
+        }
 
         const meta = {
             ctx: currentCtx,
@@ -287,7 +335,6 @@ window.TPMSModules.live = Object.freeze((function () {
             wheelNum: w.wheelNum,
             wheel: w
         };
-
         pill.onmouseenter = (ev) => {
             if (window.TPMSWidgets && window.TPMSWidgets.tooltip) window.TPMSWidgets.tooltip.show(ev, meta);
         };
@@ -390,7 +437,11 @@ window.TPMSModules.live = Object.freeze((function () {
                                 bar.style.cssText = 'width:20px; height:4px; background:#64748b; border-radius:2px; flex-shrink:0;';
                                 axRow.appendChild(bar);
                             }
-                            axRow.appendChild(makeWheelPill(item, veh, w));
+                            axRow.appendChild(makeWheelPill(item, veh, w, {
+                                mode: 'press',
+                                showSnrCorner: true,
+                                isLeftSide: (wIdx < half)
+                            }));
                         });
                         card.appendChild(axRow);
                     });
@@ -400,6 +451,31 @@ window.TPMSModules.live = Object.freeze((function () {
         });
         container.appendChild(grid);
     }
+    function renderWheelMatrixCell(item, mode) {
+        const td = document.createElement('td');
+        td.style.cssText = 'padding:8px 12px;';
+        if (!item.vehicles.length) {
+            td.textContent = 'Нет схемы Layout';
+            td.style.color = '#94a3b8';
+            return td;
+        }
+        const vWrap = document.createElement('div');
+        vWrap.style.cssText = 'display:flex; gap:14px; flex-wrap:wrap;';
+        item.vehicles.forEach(veh => {
+            const axList = document.createElement('div');
+            axList.style.cssText = 'display:flex; gap:8px; flex-wrap:wrap; align-items:center;';
+            veh.axes.forEach(ax => {
+                const axBox = document.createElement('div');
+                axBox.style.cssText = 'display:flex; gap:4px; background:#f8fafc; border:1px solid #e2e8f0; padding:4px; border-radius:5px;';
+                ax.wheels.forEach(w => axBox.appendChild(makeWheelPill(item, veh, w, { mode: mode })));
+                axList.appendChild(axBox);
+            });
+            vWrap.appendChild(axList);
+        });
+        td.appendChild(vWrap);
+        return td;
+    }
+
     function renderTableMode(container, filtered) {
         const tableCard = document.createElement('div');
         tableCard.style.cssText = 'background:#fff; border-radius:6px; box-shadow:0 1px 4px rgba(0,0,0,0.08); overflow-x:auto;';
@@ -409,7 +485,9 @@ window.TPMSModules.live = Object.freeze((function () {
         const thead = document.createElement('thead');
         thead.style.cssText = 'background:#f0f4f8; border-bottom:2px solid #d0d7de;';
         const trH = document.createElement('tr');
-        const cols = new Array('Техника', 'Статус', 'Рабочий пакет / FW', 'Схема колёс (давление bar / темп. °C)', 'Активные тревоги и отклонения');
+        const cols = showSnr
+            ? new Array('Техника', 'Статус', 'Рабочий пакет / FW', 'Схема колёс (давление bar / темп. °C)', 'Сила сигнала', 'Активные тревоги и отклонения')
+            : new Array('Техника', 'Статус', 'Рабочий пакет / FW', 'Схема колёс (давление bar / темп. °C)', 'Активные тревоги и отклонения');
         cols.forEach(h => {
             const th = document.createElement('th');
             th.style.cssText = 'padding:10px 12px; white-space:nowrap; color:#334155;';
@@ -424,7 +502,6 @@ window.TPMSModules.live = Object.freeze((function () {
             const uName = item.unit.nm || ('ID ' + item.unit.id);
             const tr = document.createElement('tr');
             tr.style.cssText = 'border-bottom:1px solid #e2e8f0; vertical-align:middle;';
-
             const tdName = document.createElement('td');
             tdName.style.cssText = 'padding:10px 12px; font-weight:bold; color:#1e293b; min-width:170px;';
             tdName.textContent = uName;
@@ -438,6 +515,7 @@ window.TPMSModules.live = Object.freeze((function () {
             else if (item.summaryStatus === 'offline') { badge.style.cssText = 'background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; padding:3px 8px; border-radius:4px; font-size:12px;'; badge.textContent = 'Оффлайн'; }
             else { badge.style.cssText = 'background:#f8fafc; color:#64748b; border:1px solid #e2e8f0; padding:3px 8px; border-radius:4px; font-size:12px;'; badge.textContent = 'Нет схемы'; }
             tdStat.appendChild(badge);
+
             const tdTime = document.createElement('td');
             tdTime.style.cssText = 'padding:10px 12px; font-size:12px; color:#475569; white-space:nowrap;';
             const dT = document.createElement('div');
@@ -456,39 +534,21 @@ window.TPMSModules.live = Object.freeze((function () {
             tdTime.appendChild(dT);
             tdTime.appendChild(dFw);
 
-            const tdWheels = document.createElement('td');
-            tdWheels.style.cssText = 'padding:8px 12px;';
-            if (!item.vehicles.length) {
-                tdWheels.textContent = 'Нет схемы Layout';
-                tdWheels.style.color = '#94a3b8';
-            } else {
-                const vWrap = document.createElement('div');
-                vWrap.style.cssText = 'display:flex; gap:14px; flex-wrap:wrap;';
-                item.vehicles.forEach(veh => {
-                    const axList = document.createElement('div');
-                    axList.style.cssText = 'display:flex; gap:8px; flex-wrap:wrap; align-items:center;';
-                    veh.axes.forEach(ax => {
-                        const axBox = document.createElement('div');
-                        axBox.style.cssText = 'display:flex; gap:4px; background:#f8fafc; border:1px solid #e2e8f0; padding:4px; border-radius:5px;';
-                        ax.wheels.forEach(w => axBox.appendChild(makeWheelPill(item, veh, w)));
-                        axList.appendChild(axBox);
-                    });
-                    vWrap.appendChild(axList);
-                });
-                tdWheels.appendChild(vWrap);
-            }
-
+            const tdWheels = renderWheelMatrixCell(item, 'press');
             const tdIssues = document.createElement('td');
             tdIssues.style.cssText = 'padding:10px 12px; font-size:12px; color:#9b1c1c; max-width:260px;';
             tdIssues.textContent = item.allIssues.length ? item.allIssues.join('; ') : '—';
 
-            tr.appendChild(tdName); tr.appendChild(tdStat); tr.appendChild(tdTime); tr.appendChild(tdWheels); tr.appendChild(tdIssues);
+            tr.appendChild(tdName); tr.appendChild(tdStat); tr.appendChild(tdTime); tr.appendChild(tdWheels);
+            if (showSnr) tr.appendChild(renderWheelMatrixCell(item, 'snr'));
+            tr.appendChild(tdIssues);
             tbody.appendChild(tr);
         });
         table.appendChild(tbody);
         tableCard.appendChild(table);
         container.appendChild(tableCard);
     }
+
     function renderTypeFilter(typeList) {
         const row = document.getElementById('live-type-filter-row');
         if (!row) return;
@@ -598,6 +658,20 @@ window.TPMSModules.live = Object.freeze((function () {
         a.download = 'tpms_monitoring_' + new Date().toISOString().slice(0, 10) + '.csv';
         a.click();
     }
-
+function exportLiveWord() {
+        if (!currentCtx || !currentCtx.units) return;
+        const units = currentCtx.units.slice().sort((a, b) => (a.nm || '').toLowerCase().localeCompare((b.nm || '').toLowerCase(), 'ru', { numeric: true }));
+        const analyzed = units.map(u => analyzeUnit(u)).filter(it => {
+            const tVal = (it.customFields && it.customFields['Тип ТС']) ? it.customFields['Тип ТС'].trim() : 'Не указан';
+            return !excludedTypes.has(tVal);
+        });
+        if (window.TPMSWidgets && window.TPMSWidgets.wordExportModal && typeof window.TPMSWidgets.wordExportModal.open === 'function') {
+            window.TPMSWidgets.wordExportModal.open(analyzed, currentCtx, staleHours);
+        } else if (window.TPMSWordExporter && typeof window.TPMSWordExporter.exportProblemsReport === 'function') {
+            window.TPMSWordExporter.exportProblemsReport(analyzed, currentCtx, staleHours);
+        } else {
+            alert('Модули word_export_modal.js / word_exporter.js не подключены в index.html.');
+        }
+    }
     return { render: render, onDataUpdated: onDataUpdated, destroy: destroy };
 })());
